@@ -1,0 +1,48 @@
+{
+  "name": "@hitkeep/cloudflare-worker",
+  "version": "0.1.0-beta.1",
+  "description": "Drop-in Cloudflare Workers integration for HitKeep analytics: AI crawler tracking, first-party hk.js/ingest proxy, and optional server-side pageviews.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HitKeep/hitkeep-cloudflare-worker.git"
+  },
+  "homepage": "https://hitkeep.com",
+  "keywords": [
+    "hitkeep",
+    "analytics",
+    "cloudflare",
+    "cloudflare-workers",
+    "privacy",
+    "ai-crawlers",
+    "server-side-analytics"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "prepare": "npm run build"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260405.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
