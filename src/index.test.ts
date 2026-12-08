@@ -98,6 +98,7 @@ describe('@hitkeep/cloudflare-worker', () => {
       { fetch: originFetch },
       {
         endpoint: 'https://cloud.hitkeep.com',
+        token: 'hk_proxy_token',
         mode: 'hybrid',
         fetch: fetchMock,
       },
@@ -131,6 +132,8 @@ describe('@hitkeep/cloudflare-worker', () => {
     const [ingestUrl, ingestInit] = fetchMock.mock.calls[1]!;
     expect(ingestUrl).toBe('https://cloud.hitkeep.com/ingest/visible-time');
     expect((ingestInit?.headers as Headers).get('x-forwarded-for')).toBe('203.0.113.5');
+    expect((ingestInit?.headers as Headers).get('x-hitkeep-visitor-ip')).toBe('203.0.113.5');
+    expect((ingestInit?.headers as Headers).get('authorization')).toBe('Bearer hk_proxy_token');
 
     const blockedRes = await worker.fetch!(new Request('https://kitaatlas.de/hk/admin'), {}, ctx);
     expect(blockedRes.status).toBe(404);

@@ -205,6 +205,7 @@ export async function trackAIFetch(input: TrackAIFetchInput): Promise<Response> 
   };
   if (input.visitorIp) {
     headers['X-Forwarded-For'] = input.visitorIp;
+    headers['X-HitKeep-Visitor-IP'] = input.visitorIp;
   }
   const payload: Record<string, unknown> = {
     path: input.path,
@@ -317,6 +318,10 @@ async function handleFirstPartyProxy(
   const clientIp = getClientIP(request.headers);
   if (clientIp) {
     upstreamHeaders.set('X-Forwarded-For', clientIp);
+    if (method === 'POST' && ALLOWED_PROXY_POST_PATHS.has(subpath) && options.token) {
+      upstreamHeaders.set('Authorization', `Bearer ${options.token}`);
+      upstreamHeaders.set('X-HitKeep-Visitor-IP', clientIp);
+    }
   }
 
   try {
