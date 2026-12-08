@@ -6,6 +6,9 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "hitkeep-cloudflare-worker": "./dist/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -14,6 +17,7 @@
   },
   "files": [
     "dist",
+    "client-metadata.json",
     "README.md",
     "LICENSE"
   ],
@@ -39,6 +43,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260405.0",
+    "@types/node": "^26.6.11",
     "typescript": "^5.8.3",
     "vitest": "^3.1.2"
   },

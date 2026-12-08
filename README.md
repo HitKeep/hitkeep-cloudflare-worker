@@ -14,6 +14,14 @@ npm install @hitkeep/cloudflare-worker@beta
 npm install github:HitKeep/hitkeep-cloudflare-worker
 ```
 
+## Quick Start (1-Command OAuth Setup)
+
+```bash
+npx @hitkeep/cloudflare-worker@beta init --url https://cloud.hitkeep.eu
+```
+
+This opens HitKeep's OAuth consent screen in your browser, lets you pick a site, mints a revocable site-scoped ingest token, pipes `HITKEEP_TOKEN` directly into `wrangler secret put` (never printed or committed), and scaffolds `functions/_middleware.ts` for Cloudflare Pages.
+
 ## Quick Start: Wrap an Existing Worker
 
 ```ts

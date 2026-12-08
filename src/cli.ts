@@ -1,0 +1,434 @@
+#!/usr/bin/env node
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline/promises';
+import type { HitKeepMode } from './index.js';
+
+export const DEFAULT_HITKEEP_URL = 'https://cloud.hitkeep.eu';
+export const DEFAULT_CLIENT_ID =
+  'https://raw.githubusercontent.com/HitKeep/hitkeep-cloudflare-worker/main/client-metadata.json';
+
+export interface InitCliArgs {
+  url: string;
+  project?: string;
+  mode: HitKeepMode;
+  target?: 'pages' | 'worker';
+  dryRun: boolean;
+  noOpen: boolean;
+}
+
+export interface OAuthMetadata {
+  authorization_endpoint: string;
+  token_endpoint: string;
+}
+
+export interface IntegrationSite {
+  id: string;
+  domain: string;
+}
+
+export interface IngestTokenResponse {
+  token: string;
+  site_id?: string;
+  name?: string;
+}
+
+export function generatePKCE(): { verifier: string; challenge: string; state: string } {
+  const verifier = randomBytes(32).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const state = randomBytes(16).toString('base64url');
+  return { verifier, challenge, state };
+}
+
+export function parseArgs(argv: string[]): { command: string; args: InitCliArgs } {
+  const command = argv[0] ?? 'help';
+  const args: InitCliArgs = {
+    url: DEFAULT_HITKEEP_URL,
+    mode: 'hybrid',
+    dryRun: false,
+    noOpen: false,
+  };
+  for (let i = 1; i < argv.length; i++) {
+    const flag = argv[i];
+    if (flag === '--url' && argv[i + 1]) {
+      args.url = argv[++i]!.replace(/\/+$/, '');
+    } else if (flag === '--project' && argv[i + 1]) {
+      args.project = argv[++i]!;
+    } else if (flag === '--mode' && argv[i + 1]) {
+      const m = argv[++i]!;
+      if (m === 'hybrid' || m === 'ai-fetch' || m === 'server-only') {
+        args.mode = m;
+      } else {
+        throw new Error(`Invalid --mode "${m}". Expected hybrid, ai-fetch, or server-only.`);
+      }
+    } else if (flag === '--pages') {
+      args.target = 'pages';
+    } else if (flag === '--worker') {
+      args.target = 'worker';
+    } else if (flag === '--dry-run') {
+      args.dryRun = true;
+    } else if (flag === '--no-open') {
+      args.noOpen = true;
+    }
+  }
+  return { command, args };
+}
+
+export function detectCloudflareTarget(cwd: string): 'pages' | 'worker' {
+  if (
+    existsSync(join(cwd, 'functions')) ||
+    existsSync(join(cwd, 'astro.config.ts')) ||
+    existsSync(join(cwd, 'astro.config.mjs')) ||
+    existsSync(join(cwd, 'astro.config.js'))
+  ) {
+    return 'pages';
+  }
+  return 'worker';
+}
+
+export async function discoverOAuth(
+  hitkeepUrl: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<OAuthMetadata> {
+  const base = hitkeepUrl.replace(/\/+$/, '');
+  const res = await fetchImpl(`${base}/.well-known/oauth-authorization-server`);
+  if (!res.ok) {
+    throw new Error(`Failed to discover OAuth metadata (${res.status}) at ${base}`);
+  }
+  const data = (await res.json()) as Partial<OAuthMetadata>;
+  if (!data.authorization_endpoint || !data.token_endpoint) {
+    throw new Error('OAuth metadata missing authorization_endpoint or token_endpoint');
+  }
+  return {
+    authorization_endpoint: data.authorization_endpoint,
+    token_endpoint: data.token_endpoint,
+  };
+}
+
+export async function exchangeAuthorizationCode(params: {
+  tokenEndpoint: string;
+  code: string;
+  redirectUri: string;
+  codeVerifier: string;
+  clientId?: string;
+  resource: string;
+  fetchImpl?: typeof fetch;
+}): Promise<string> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const body = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code: params.code,
+    redirect_uri: params.redirectUri,
+    client_id: params.clientId ?? DEFAULT_CLIENT_ID,
+    code_verifier: params.codeVerifier,
+    resource: params.resource,
+  });
+  const res = await fetchImpl(params.tokenEndpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+  if (!res.ok) {
+    throw new Error(`OAuth token exchange failed (${res.status})`);
+  }
+  const data = (await res.json()) as { access_token?: string };
+  if (!data.access_token) {
+    throw new Error('OAuth token response missing access_token');
+  }
+  return data.access_token;
+}
+
+export async function listConsentedSites(
+  hitkeepUrl: string,
+  accessToken: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<IntegrationSite[]> {
+  const base = hitkeepUrl.replace(/\/+$/, '');
+  const res = await fetchImpl(`${base}/api/integrations/sites`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to list consented sites (${res.status})`);
+  }
+  const data = (await res.json()) as IntegrationSite[] | { sites?: IntegrationSite[] };
+  return Array.isArray(data) ? data : (data.sites ?? []);
+}
+
+export async function mintSiteIngestToken(params: {
+  hitkeepUrl: string;
+  siteId: string;
+  accessToken: string;
+  name: string;
+  fetchImpl?: typeof fetch;
+}): Promise<IngestTokenResponse> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const base = params.hitkeepUrl.replace(/\/+$/, '');
+  const res = await fetchImpl(
+    `${base}/api/integrations/sites/${encodeURIComponent(params.siteId)}/ingest-token`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: params.name }),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to mint site ingest token (${res.status})`);
+  }
+  const data = (await res.json()) as Partial<IngestTokenResponse>;
+  if (!data.token) {
+    throw new Error('Ingest token response missing token');
+  }
+  return { token: data.token, site_id: data.site_id ?? params.siteId, name: data.name ?? params.name };
+}
+
+export function putWranglerSecret(params: {
+  target: 'pages' | 'worker';
+  secretName: string;
+  secretValue: string;
+  project?: string;
+  cwd?: string;
+  spawnImpl?: typeof spawn;
+}): Promise<void> {
+  const spawnImpl = params.spawnImpl ?? spawn;
+  const wranglerArgs =
+    params.target === 'pages'
+      ? ['wrangler', 'pages', 'secret', 'put', params.secretName, ...(params.project ? ['--project-name', params.project] : [])]
+      : ['wrangler', 'secret', 'put', params.secretName];
+
+  return new Promise((resolve, reject) => {
+    const child = spawnImpl('npx', wranglerArgs, {
+      cwd: params.cwd ?? process.cwd(),
+      stdio: ['pipe', 'inherit', 'inherit'],
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`wrangler exited with code ${code ?? 'unknown'}`));
+    });
+    // Pass secret strictly via stdin, never argv or logs.
+    child.stdin?.write(`${params.secretValue}\n`);
+    child.stdin?.end();
+  });
+}
+
+function openBrowser(url: string): void {
+  const cmd =
+    process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
+  const cmdArgs = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+  const child = spawn(cmd, cmdArgs, { stdio: 'ignore', detached: true });
+  child.unref();
+}
+
+function waitForOAuthCallback(expectedState: string): Promise<{
+  redirectUri: string;
+  waitForCode: () => Promise<string>;
+  close: () => void;
+}> {
+  return new Promise((resolve, reject) => {
+    let settleCode: ((code: string) => void) | undefined;
+    let failCode: ((err: Error) => void) | undefined;
+    const codePromise = new Promise<string>((res, rej) => {
+      settleCode = res;
+      failCode = rej;
+    });
+
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (parsed.pathname !== '/callback') {
+        res.writeHead(404).end('Not Found');
+        return;
+      }
+      const error = parsed.searchParams.get('error');
+      const state = parsed.searchParams.get('state');
+      const code = parsed.searchParams.get('code');
+      if (error) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' }).end(`Authorization failed: ${error}`);
+        failCode?.(new Error(`OAuth authorization failed: ${error}`));
+        server.close();
+        return;
+      }
+      if (!code || state !== expectedState) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' }).end('Invalid OAuth callback state or code.');
+        failCode?.(new Error('Invalid OAuth callback state or code'));
+        server.close();
+        return;
+      }
+      res
+        .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        .end('<!doctype html><html><body><h2>HitKeep connected</h2><p>You can close this tab and return to your terminal.</p></body></html>');
+      settleCode?.(code);
+      server.close();
+    });
+
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        reject(new Error('Failed to bind local OAuth callback port'));
+        return;
+      }
+      resolve({
+        redirectUri: `http://127.0.0.1:${addr.port}/callback`,
+        waitForCode: () => codePromise,
+        close: () => server.close(),
+      });
+    });
+  });
+}
+
+function buildPagesMiddlewareTemplate(hitkeepUrl: string, siteId: string, mode: HitKeepMode): string {
+  return `import { createHitKeepMiddleware } from '@hitkeep/cloudflare-worker';
+
+interface Env {
+  HITKEEP_URL?: string;
+  HITKEEP_TOKEN?: string;
+  HITKEEP_SITE_ID?: string;
+}
+
+const hitkeep = createHitKeepMiddleware<Env>((env) => ({
+  endpoint: env.HITKEEP_URL || '${hitkeepUrl}',
+  token: env.HITKEEP_TOKEN,
+  siteId: env.HITKEEP_SITE_ID || '${siteId}',
+  mode: '${mode}',
+}));
+
+export const onRequest: PagesFunction<Env> = (context) =>
+  hitkeep(context.request, context.env, context, () => context.next());
+`;
+}
+
+export async function runInit(args: InitCliArgs): Promise<void> {
+  const cwd = process.cwd();
+  const target = args.target ?? detectCloudflareTarget(cwd);
+  const { verifier, challenge, state } = generatePKCE();
+  const metadata = await discoverOAuth(args.url);
+  const callback = await waitForOAuthCallback(state);
+  const resource = `${args.url}/api`;
+
+  const authUrl = new URL(metadata.authorization_endpoint);
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('client_id', DEFAULT_CLIENT_ID);
+  authUrl.searchParams.set('redirect_uri', callback.redirectUri);
+  authUrl.searchParams.set('scope', 'sites:read ingest:write');
+  authUrl.searchParams.set('code_challenge', challenge);
+  authUrl.searchParams.set('code_challenge_method', 'S256');
+  authUrl.searchParams.set('state', state);
+  authUrl.searchParams.set('resource', resource);
+
+  console.log(`\nAuthorize HitKeep in your browser:\n  ${authUrl.toString()}\n`);
+  if (!args.noOpen) {
+    openBrowser(authUrl.toString());
+  }
+
+  let code: string;
+  try {
+    code = await callback.waitForCode();
+  } finally {
+    callback.close();
+  }
+
+  const accessToken = await exchangeAuthorizationCode({
+    tokenEndpoint: metadata.token_endpoint,
+    code,
+    redirectUri: callback.redirectUri,
+    codeVerifier: verifier,
+    resource,
+  });
+
+  const sites = await listConsentedSites(args.url, accessToken);
+  if (sites.length === 0) {
+    throw new Error('No HitKeep sites were consented during authorization.');
+  }
+
+  let selected = sites[0]!;
+  if (sites.length > 1) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      console.log('Select a site:');
+      sites.forEach((s, idx) => console.log(`  [${idx + 1}] ${s.domain} (${s.id})`));
+      const answer = await rl.question('Site number [1]: ');
+      const index = Math.max(0, Math.min(sites.length - 1, (Number.parseInt(answer, 10) || 1) - 1));
+      selected = sites[index]!;
+    } finally {
+      rl.close();
+    }
+  }
+
+  const label = args.project
+    ? `Cloudflare ${target === 'pages' ? 'Pages' : 'Worker'} (${args.project})`
+    : `Cloudflare ${target === 'pages' ? 'Pages' : 'Worker'} (${selected.domain})`;
+  const minted = await mintSiteIngestToken({
+    hitkeepUrl: args.url,
+    siteId: selected.id,
+    accessToken,
+    name: label,
+  });
+
+  console.log(`\nConnected site: ${selected.domain} (${selected.id})`);
+  console.log(`Target: Cloudflare ${target === 'pages' ? 'Pages' : 'Worker'} | Mode: ${args.mode}`);
+
+  if (args.dryRun) {
+    console.log('\n[dry-run] Skipping wrangler secret upload and file scaffolding.');
+    console.log(`  HITKEEP_URL=${args.url}`);
+    console.log(`  HITKEEP_SITE_ID=${selected.id}`);
+    console.log('  HITKEEP_TOKEN=<redacted>');
+    return;
+  }
+
+  await putWranglerSecret({
+    target,
+    secretName: 'HITKEEP_TOKEN',
+    secretValue: minted.token,
+    project: args.project,
+    cwd,
+  });
+
+  if (target === 'pages') {
+    const middlewarePath = join(cwd, 'functions', '_middleware.ts');
+    if (!existsSync(middlewarePath)) {
+      mkdirSync(join(cwd, 'functions'), { recursive: true });
+      writeFileSync(middlewarePath, buildPagesMiddlewareTemplate(args.url, selected.id, args.mode), 'utf8');
+      console.log(`Created ${middlewarePath}`);
+    } else {
+      console.log(`Kept existing ${middlewarePath}`);
+    }
+  }
+
+  console.log('\nNext steps:');
+  console.log(`  1. Ensure HITKEEP_URL=${args.url} and HITKEEP_SITE_ID=${selected.id} are set in your Cloudflare ${target === 'pages' ? 'Pages' : 'Worker'} vars.`);
+  if (args.mode === 'hybrid') {
+    console.log('  2. Point your script tag to <script defer src="/hk/hk.js"></script>.');
+  }
+}
+
+async function main(): Promise<void> {
+  const { command, args } = parseArgs(process.argv.slice(2));
+  if (command === 'init') {
+    await runInit(args);
+    return;
+  }
+  console.log(`Usage:
+  npx @hitkeep/cloudflare-worker init [options]
+
+Options:
+  --url <url>          HitKeep URL (default: ${DEFAULT_HITKEEP_URL})
+  --project <name>     Cloudflare Pages project name
+  --mode <mode>        hybrid | ai-fetch | server-only (default: hybrid)
+  --pages              Force Cloudflare Pages target
+  --worker             Force Cloudflare Workers target
+  --dry-run            Verify OAuth + token minting without writing secrets/files
+  --no-open            Print OAuth URL instead of opening browser`);
+}
+
+if (process.argv[1]?.endsWith('cli.js') || process.argv[1]?.endsWith('cli.ts')) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
+  });
+}

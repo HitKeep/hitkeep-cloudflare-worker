@@ -1,0 +1,15 @@
+{
+  "client_id": "https://raw.githubusercontent.com/HitKeep/hitkeep-cloudflare-worker/main/client-metadata.json",
+  "client_name": "HitKeep Cloudflare Worker CLI",
+  "client_uri": "https://github.com/HitKeep/hitkeep-cloudflare-worker",
+  "redirect_uris": [
+    "http://127.0.0.1/callback"
+  ],
+  "grant_types": [
+    "authorization_code"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "token_endpoint_auth_method": "none"
+}
