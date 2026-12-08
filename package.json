@@ -1,6 +1,6 @@
 {
   "name": "@hitkeep/cloudflare-worker",
-  "version": "0.1.0-beta.2",
+  "version": "0.1.0-beta.3",
   "description": "Drop-in Cloudflare Workers integration for HitKeep analytics: AI crawler tracking, first-party hk.js/ingest proxy, and optional server-side pageviews.",
   "license": "MIT",
   "type": "module",
