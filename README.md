@@ -57,6 +57,8 @@ Then point your browser script tag at your own domain:
 
 `hk.js` automatically derives `/hk/ingest`, `/hk/ingest/event`, `/hk/ingest/web-vitals`, and `/hk/ingest/visible-time` from its own URL — no extra attributes required.
 
+If the previous script was cached as `immutable`, update the Worker and change the script URL once to `/hk/hk.js?v=2`. This gives returning browsers a fresh copy. Open the Network panel, keep the page visible for a few seconds, then switch tabs. Look for a POST to `/hk/ingest/visible-time`.
+
 ## Modes
 
 | Mode | Use when | What the Worker does |
