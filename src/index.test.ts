@@ -111,7 +111,7 @@ describe('@hitkeep/cloudflare-worker', () => {
       ctx,
     );
     expect(scriptRes.status).toBe(200);
-    expect(scriptRes.headers.get('cache-control')).toBe('public, max-age=3600');
+    expect(scriptRes.headers.get('cache-control')).toBe('private, max-age=60');
     expect(originFetch).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls[0]![0]).toBe('https://cloud.hitkeep.com/hk.js');
 
@@ -121,6 +121,8 @@ describe('@hitkeep/cloudflare-worker', () => {
         headers: {
           'content-type': 'application/json',
           'cf-connecting-ip': '203.0.113.5',
+          'sec-ch-ua-mobile': '?1',
+          'sec-ch-ua-platform': '"Android"',
           origin: 'https://kitaatlas.de',
         },
         body: JSON.stringify({ page_id: 'abc', ms: 1200 }),
@@ -135,8 +137,51 @@ describe('@hitkeep/cloudflare-worker', () => {
     expect((ingestInit?.headers as Headers).get('x-hitkeep-visitor-ip')).toBe('203.0.113.5');
     expect((ingestInit?.headers as Headers).get('authorization')).toBe('Bearer hk_proxy_token');
 
+    expect((ingestInit?.headers as Headers).get('sec-ch-ua-mobile')).toBe('?1');
+    expect((ingestInit?.headers as Headers).get('sec-ch-ua-platform')).toBe('"Android"');
+    expect(ingestInit?.cf).toBeUndefined();
+
     const blockedRes = await worker.fetch!(new Request('https://kitaatlas.de/hk/admin'), {}, ctx);
     expect(blockedRes.status).toBe(404);
+  });
+
+  it.each([
+    ['GET', 200, 'public, max-age=31536000, immutable', 'no-store'],
+    ['HEAD', 200, 'public, max-age=3600, s-maxage=86400', 'public, max-age=60, s-maxage=300'],
+    ['GET', 200, 'private, max-age=10', 'private, max-age=10'],
+    ['HEAD', 304, 'no-cache', 'no-cache'],
+    ['GET', 200, 'no-store', 'no-store'],
+    ['GET', 503, 'public, max-age=60', 'no-store'],
+  ] as const)('bounds tracker caching for %s %i with %s', async (method, status, policy, expected) => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, {
+      status, headers: { 'cache-control': policy, etag: '"tracker"' },
+    }));
+    const proxy = createHitKeepMiddleware({ endpoint: 'https://analytics.example', token: 'site-token', fetch: fetchMock });
+    const response = await proxy(new Request('https://site.example/hk/hk.js?v=2&ref=private', {
+      method, headers: { 'if-none-match': '"old"', authorization: 'private', cookie: 'private' },
+    }), {}, createExecCtx().ctx, vi.fn());
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://analytics.example/hk.js?v=2');
+    expect(init?.cf?.cacheTtlByStatus).toEqual({ '100-599': -1 });
+    const headers = new Headers(init?.headers);
+    expect(headers.get('if-none-match')).toBe('"old"');
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.has('cookie')).toBe(false);
+    expect(response.status).toBe(status);
+    expect(response.headers.get('etag')).toBe('"tracker"');
+    expect(response.headers.get('cache-control')).toBe(expected);
+  });
+
+  it('only asserts a visitor IP supplied by the Cloudflare edge', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
+    const proxy = createHitKeepMiddleware({ endpoint: 'https://analytics.example', token: 'site-token', fetch: fetchMock });
+    await proxy(new Request('https://site.example/hk/ingest', {
+      method: 'POST', headers: { 'x-forwarded-for': '192.0.2.7', 'x-hitkeep-visitor-ip': '192.0.2.7' },
+    }), {}, createExecCtx().ctx, vi.fn());
+    const headers = new Headers(fetchMock.mock.calls[0]![1]?.headers);
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.has('x-forwarded-for')).toBe(false);
+    expect(headers.has('x-hitkeep-visitor-ip')).toBe(false);
   });
 
   it('tracks HTML pageviews in server-only mode, skips static/prefetch/DNT, and strips query on 4xx/5xx', async () => {

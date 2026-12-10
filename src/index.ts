@@ -292,9 +292,8 @@ async function handleFirstPartyProxy(
     });
   }
 
-  const allowed =
-    ((method === 'GET' || method === 'HEAD') && ALLOWED_PROXY_GET_PATHS.has(subpath)) ||
-    (method === 'POST' && ALLOWED_PROXY_POST_PATHS.has(subpath));
+  const isScript = (method === 'GET' || method === 'HEAD') && ALLOWED_PROXY_GET_PATHS.has(subpath);
+  const allowed = isScript || (method === 'POST' && ALLOWED_PROXY_POST_PATHS.has(subpath));
   if (!allowed) {
     return new Response('Not Found', { status: 404 });
   }
@@ -310,29 +309,43 @@ async function handleFirstPartyProxy(
     'dnt',
     'purpose',
     'sec-purpose',
+    ...(isScript ? ['if-none-match', 'if-modified-since'] : ['sec-ch-ua-mobile', 'sec-ch-ua-platform']),
   ];
   for (const name of forwardHeaderNames) {
     const value = request.headers.get(name);
     if (value) upstreamHeaders.set(name, value);
   }
-  const clientIp = getClientIP(request.headers);
-  if (clientIp) {
-    upstreamHeaders.set('X-Forwarded-For', clientIp);
-    if (method === 'POST' && ALLOWED_PROXY_POST_PATHS.has(subpath) && options.token) {
-      upstreamHeaders.set('Authorization', `Bearer ${options.token}`);
-      upstreamHeaders.set('X-HitKeep-Visitor-IP', clientIp);
+  let upstreamURL = `${endpoint}${subpath}`;
+  if (isScript) {
+    // A versioned script tag also bypasses legacy immutable entries at the upstream CDN.
+    const version = new URL(request.url).searchParams.get('v');
+    if (version && /^[A-Za-z0-9._-]{1,64}$/.test(version)) upstreamURL += `?v=${version}`;
+  } else {
+    const clientIp = request.headers.get('cf-connecting-ip')?.trim();
+    if (clientIp) {
+      upstreamHeaders.set('X-Forwarded-For', clientIp);
+      if (options.token) {
+        upstreamHeaders.set('Authorization', `Bearer ${options.token}`);
+        upstreamHeaders.set('X-HitKeep-Visitor-IP', clientIp);
+      }
     }
   }
 
   try {
-    const upstreamResponse = await fetchImpl(`${endpoint}${subpath}`, {
+    const upstreamResponse = await fetchImpl(upstreamURL, {
       method,
       headers: upstreamHeaders,
       body: method === 'POST' ? request.body : undefined,
+      // Re-fetch mutable scripts even when a previous release was cached as immutable.
+      cf: isScript ? { cacheTtlByStatus: { '100-599': -1 } } : undefined,
     });
     const responseHeaders = new Headers(upstreamResponse.headers);
-    if (method === 'GET' && ALLOWED_PROXY_GET_PATHS.has(subpath) && !responseHeaders.has('cache-control')) {
-      responseHeaders.set('Cache-Control', 'public, max-age=3600');
+    if (isScript) {
+      const policy = responseHeaders.get('cache-control') ?? 'private, max-age=60';
+      const bounded = policy.replace(/\b(s-maxage|max-age)\s*=\s*"?(\d+)"?/gi, (_, name: string, age: string) =>
+        `${name}=${Math.min(Number(age), name.toLowerCase() === 's-maxage' ? 300 : 60)}`);
+      const failed = !upstreamResponse.ok && upstreamResponse.status !== 304;
+      responseHeaders.set('Cache-Control', failed || /\bimmutable\b/i.test(policy) ? 'no-store' : bounded);
     }
     return new Response(upstreamResponse.body, {
       status: upstreamResponse.status,
@@ -341,7 +354,7 @@ async function handleFirstPartyProxy(
     });
   } catch (error) {
     options.onError?.(error, { kind: 'proxy' });
-    return new Response(null, { status: 502 });
+    return new Response(null, { status: 502, headers: { 'Cache-Control': 'no-store' } });
   }
 }
 
