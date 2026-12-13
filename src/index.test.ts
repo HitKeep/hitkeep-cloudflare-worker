@@ -172,6 +172,32 @@ describe('@hitkeep/cloudflare-worker', () => {
     expect(response.headers.get('cache-control')).toBe(expected);
   });
 
+  it('reports a search crawler once and preserves its HTTP identity when the tracker reports Chrome', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 202 }));
+    const proxy = createHitKeepMiddleware({
+      endpoint: 'https://analytics.example', token: 'site-token', siteId: 'test-site', fetch: fetchMock,
+    });
+    const browser = 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36';
+    const userAgent = browser + '; compatible; OAI-SearchBot/1.4; +https://openai.com/searchbot';
+    const headers = { 'user-agent': userAgent, 'cf-connecting-ip': '198.51.100.7' };
+    const { ctx, flush } = createExecCtx();
+    const next = vi.fn(() => new Response('<p>Example</p>', { headers: { 'content-type': 'text/html' } }));
+    await proxy(new Request('https://site.example/guide', { headers }), {}, ctx, next);
+    await flush();
+    const body = JSON.stringify({ path: '/guide', ua: browser });
+    await proxy(new Request('https://site.example/hk/ingest', { method: 'POST', headers, body }), {}, ctx, next);
+    await flush();
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [aiURL, ai] = fetchMock.mock.calls[0]!;
+    expect(aiURL).toBe('https://analytics.example/api/sites/test-site/ingest/ai-fetch');
+    expect(JSON.parse(String(ai?.body))).toMatchObject({ path: '/guide', user_agent: userAgent });
+    const [url, ingest] = fetchMock.mock.calls[1]!;
+    expect(url).toBe('https://analytics.example/ingest');
+    expect(new Headers(ingest?.headers).get('user-agent')).toBe(userAgent);
+    expect(await new Response(ingest?.body).text()).toBe(body);
+  });
+
   it('only asserts a visitor IP supplied by the Cloudflare edge', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
     const proxy = createHitKeepMiddleware({ endpoint: 'https://analytics.example', token: 'site-token', fetch: fetchMock });
