@@ -403,7 +403,8 @@ export async function runInit(args: InitCliArgs): Promise<void> {
   console.log('\nNext steps:');
   console.log(`  1. Ensure HITKEEP_URL=${args.url} and HITKEEP_SITE_ID=${selected.id} are set in your Cloudflare ${target === 'pages' ? 'Pages' : 'Worker'} vars.`);
   if (args.mode === 'hybrid') {
-    console.log('  2. Point your script tag to <script defer src="/hk/hk.js"></script>.');
+    console.log('  2. Set the tracker URL in your existing tag, e.g. <script defer src="/hk/hk.js?v=20261211"></script>.');
+    console.log('     Upgrading from before beta.5? Use a new, stable v value and refresh cached HTML to bypass old immutable scripts.');
   }
 }
 

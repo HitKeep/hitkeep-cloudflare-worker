@@ -3,7 +3,7 @@
 Zero-dependency, drop-in Cloudflare Workers integration for [HitKeep](https://hitkeep.com) analytics.
 
 - **Non-blocking:** all ingest calls run inside `ctx.waitUntil(...)` with a 3s abort timeout and fail-open error handling (0 ms added TTFB).
-- **Zero double-counting:** defaults to `hybrid` mode so you can keep `hk.js` for Visible Time, Web Vitals, and clicks while the Worker adds AI-crawler tracking and first-party proxying.
+- **Browser and crawler data:** defaults to `hybrid` mode so you can keep `hk.js` for Visible Time, Web Vitals, and clicks while the Worker adds AI-crawler tracking and first-party proxying.
 - **Privacy-first:** strips query strings on `4xx`/`5xx` server pageviews, respects `DNT: 1`, and forwards `CF-Connecting-IP` transiently without storing raw IPs.
 
 ## Install (Beta)
@@ -13,6 +13,14 @@ npm install @hitkeep/cloudflare-worker@beta
 # or directly from GitHub while beta npm publishing is being enabled:
 npm install github:HitKeep/hitkeep-cloudflare-worker
 ```
+
+## Upgrading a hybrid proxy from before beta.5
+
+**Change the script URL once when you deploy the updated Worker.** Older responses could carry `max-age=31536000, immutable`. Updating the Worker leaves existing browser and edge copies in place.
+
+1. Replace the existing script’s `src` in your shared HTML with `/hk/hk.js?v=20261211`. Use an unused version and keep it stable. Keep your own proxy prefix and tracker options.
+2. Refresh cached HTML. If a custom cache key ignores query strings, include `v` in the key or purge the affected script at the edge. Returning browsers still need the new URL.
+3. In the Network panel, check the new script response for `visible-time`. With visible time enabled, leave the page in view for a few seconds and switch tabs. Look for `POST /hk/ingest/visible-time` with status `202`. Confirm the data in HitKeep before marking the gap as resolved.
 
 ## Quick Start (1-Command OAuth Setup)
 
@@ -49,15 +57,15 @@ export default withHitKeep(app, (env) => ({
 }));
 ```
 
-Then point your browser script tag at your own domain:
+In hybrid mode, replace the existing tracker tag on your site. Keep any tracker options you already use.
 
 ```html
-<script defer src="/hk/hk.js"></script>
+<script defer src="/hk/hk.js?v=20261211"></script>
 ```
 
 `hk.js` automatically derives `/hk/ingest`, `/hk/ingest/event`, `/hk/ingest/web-vitals`, and `/hk/ingest/visible-time` from its own URL — no extra attributes required.
 
-If the previous script was cached as `immutable`, update the Worker and change the script URL once to `/hk/hk.js?v=2`. This gives returning browsers a fresh copy. Open the Network panel, keep the page visible for a few seconds, then switch tabs. Look for a POST to `/hk/ingest/visible-time`.
+The Worker reports matching page requests such as `OAI-SearchBot` through AI fetch ingest. If a crawler also runs JavaScript, the proxy forwards the browser POST with its original `User-Agent`. Preserve that header in custom middleware so HitKeep can distinguish crawler traffic from visits.
 
 ## Modes
 
