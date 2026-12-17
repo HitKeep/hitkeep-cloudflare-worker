@@ -1,12 +1,12 @@
-# `@hitkeep/cloudflare-worker` (Beta)
+# HitKeep for Cloudflare Workers (beta)
 
-Zero-dependency, drop-in Cloudflare Workers integration for [HitKeep](https://hitkeep.com) analytics.
+Use `@hitkeep/cloudflare-worker` to forward AI crawler requests, proxy the browser tracker or record server-side pageviews. The [integration guide](https://hitkeep.com/guides/integrations/cloudflare-worker/) covers setup and privacy.
 
-- **Non-blocking:** all ingest calls run inside `ctx.waitUntil(...)` with a 3s abort timeout and fail-open error handling (0 ms added TTFB).
-- **Browser and crawler data:** defaults to `hybrid` mode so you can keep `hk.js` for Visible Time, Web Vitals, and clicks while the Worker adds AI-crawler tracking and first-party proxying.
-- **Privacy-first:** strips query strings on `4xx`/`5xx` server pageviews, respects `DNT: 1`, and forwards `CF-Connecting-IP` transiently without storing raw IPs.
+- **Background delivery.** Ingest requests run through `ctx.waitUntil(...)` and fail open on timeout.
+- **Browser and crawler data.** The Worker defaults to `hybrid` mode so you can keep `hk.js` for Visible Time, Web Vitals, and clicks while the Worker adds AI-crawler tracking and first-party proxying.
+- **Privacy.** By default the Worker strips query strings on `4xx`/`5xx` server pageviews, respects `DNT: 1`, and forwards `CF-Connecting-IP` transiently without storing raw IPs.
 
-## Install (Beta)
+## Get started
 
 ```bash
 npm install @hitkeep/cloudflare-worker@beta
@@ -22,7 +22,7 @@ npm install github:HitKeep/hitkeep-cloudflare-worker
 2. Refresh cached HTML. If a custom cache key ignores query strings, include `v` in the key or purge the affected script at the edge. Returning browsers still need the new URL.
 3. In the Network panel, check the new script response for `visible-time`. With visible time enabled, leave the page in view for a few seconds and switch tabs. Look for `POST /hk/ingest/visible-time` with status `202`. Confirm the data in HitKeep before marking the gap as resolved.
 
-## Quick Start (1-Command OAuth Setup)
+## Connect a site with OAuth
 
 ```bash
 npx @hitkeep/cloudflare-worker@beta init --url https://cloud.hitkeep.eu
@@ -30,7 +30,7 @@ npx @hitkeep/cloudflare-worker@beta init --url https://cloud.hitkeep.eu
 
 This opens HitKeep's OAuth consent screen in your browser, lets you pick a site, mints a revocable site-scoped ingest token, pipes `HITKEEP_TOKEN` directly into `wrangler secret put` (never printed or committed), and scaffolds `functions/_middleware.ts` for Cloudflare Pages.
 
-## Quick Start: Wrap an Existing Worker
+## Wrap an existing Worker
 
 ```ts
 import { withHitKeep } from '@hitkeep/cloudflare-worker';
@@ -107,6 +107,10 @@ const hitkeep = createHitKeepMiddleware({
 // Inside your handler:
 return hitkeep(request, env, ctx, () => handleRequest(request, env, ctx));
 ```
+
+## Contributing
+
+We welcome [AI-assisted contributions](https://github.com/HitKeep/.github/blob/main/CONTRIBUTING.md). Run `npm ci`, `npm run typecheck` and `npm test`. Mention the Worker mode you checked and remove tokens and visitor identifiers from examples.
 
 ## License
 
