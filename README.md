@@ -75,6 +75,16 @@ The Worker reports matching page requests such as `OAI-SearchBot` through AI fet
 | `'ai-fetch'` | You already use a HitKeep Cloud custom tracking domain | Tracks AI crawlers only (`ai_fetches` table). Zero overlap with `hk.js`. |
 | `'server-only'` | You do **not** load `hk.js` | Tracks HTML pageviews (`POST /api/ingest/server/pageview`) + AI crawlers. Skips assets, redirects, prefetch, JSON/API, and `DNT: 1`. |
 
+### Crawler matching and privacy changes since beta.5 (unreleased)
+
+The default `aiUserAgents: 'auto'` matches complete, case-insensitive crawler products such as `Claude-SearchBot/1.0`. The [Worker snapshot](src/crawler-products.ts) covers the 62 single-product search and training entries with `bot`, `crawl` or `spider` in [HitKeep’s December 16 catalog](https://github.com/HitKeep/hitkeep/blob/22055fc303ba61d77582ee5709730f43e9b8b5d2/aianalytics/default_ai_agents.json). A name in a URL or a longer product name does not match.
+
+Matching crawlers only generate AI fetches. User-triggered assistants such as `ChatGPT-User`, `Perplexity-User` and `DuckAssistBot` remain eligible for ordinary pageviews. Choose `aiUserAgents: 'all'` only if you want HitKeep to classify every eligible request, including browsers. This also sends the path, host, user agent and available visitor address to AI ingest. The same pageview rules still apply. HitKeep may reject unrecognized agents, and forwarding alone does not confirm storage.
+
+`excludePaths` skips AI fetches and server pageviews for matching origin paths. By default `DNT: 1` skips both signals even with `'all'` and returns `204` locally for proxied ingest POSTs. Tracker scripts still load. Set `collectDnt: true` to opt into forwarding these requests. Proxied requests retain the DNT header.
+
+Use `onError(error, { kind })` for background ingest and proxy failures. The error reports an HTTP status when available and omits request and response contents. The Worker preserves origin responses even if the callback fails.
+
 ## Standalone Proxy Worker (No Existing Worker Code)
 
 ```ts

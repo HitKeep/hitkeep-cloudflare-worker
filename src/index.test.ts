@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { crawlerProducts } from './crawler-products';
 import {
   createHitKeepMiddleware,
   isAICrawlerUserAgent,
@@ -21,6 +22,121 @@ function createExecCtx() {
 }
 
 describe('@hitkeep/cloudflare-worker', () => {
+  it('matches complete declared products in the core catalog snapshot', () => {
+    expect(crawlerProducts.size).toBe(62);
+    for (const product of crawlerProducts) {
+      expect(isAICrawlerUserAgent(product)).toBe(true);
+      expect(isAICrawlerUserAgent(`Mozilla/5.0 (compatible;${product.toUpperCase()}/1.0)`)).toBe(true);
+      expect(isAICrawlerUserAgent(`Browser (+https://example.test/${product})`)).toBe(false);
+      expect(isAICrawlerUserAgent(`my-${product}/1.0`)).toBe(false);
+      expect(isAICrawlerUserAgent(`${product}-preview/1.0`)).toBe(false);
+    }
+  });
+
+  it.each([
+    ['hybrid', 'Claude-SearchBot/1', 'auto', ['ai-fetch']],
+    ['server-only', 'Claude-SearchBot/1', 'auto', ['ai-fetch']],
+    ['ai-fetch', 'GPTBot/1', 'auto', ['ai-fetch']],
+    ['hybrid', 'ChatGPT-User/1', 'auto', []],
+    ['ai-fetch', 'Perplexity-User/1', 'all', ['ai-fetch']],
+    ['server-only', 'ChatGPT-User/1', 'auto', ['pageview']],
+    ['server-only', 'Perplexity-User/1', 'auto', ['pageview']],
+    ['server-only', 'DuckAssistBot/1', 'auto', ['pageview']],
+    ['server-only', 'Mozilla/5', 'all', ['ai-fetch', 'pageview']],
+    ['server-only', 'GPTBot/1', 'all', ['ai-fetch']],
+  ] as const)('routes %s %s with %s once per signal', async (mode, agent, aiUserAgents, expected) => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
+    const middleware = createHitKeepMiddleware({
+      endpoint: 'https://analytics.example', token: 'test', siteId: 'site', mode, aiUserAgents, fetch: fetchMock,
+    });
+    const { ctx, flush } = createExecCtx();
+    const request = new Request('https://site.example/', {
+      headers: { 'user-agent': agent, 'cf-connecting-ip': '192.0.2.7' },
+    });
+    const origin = new Response('ok', { headers: { 'content-type': 'text/html' } });
+    expect(await middleware(request, {}, ctx, () => origin)).toBe(origin);
+    await flush();
+    expect(fetchMock.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual(expected);
+  });
+
+  it.each(['auto', 'all'] as const)('applies DNT and exclusions before %s collection', async (aiUserAgents) => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
+    const options = {
+      endpoint: 'https://analytics.example', token: 'test', siteId: 'site', mode: 'hybrid' as const,
+      aiUserAgents, fetch: fetchMock, trackServerErrors: true, excludePaths: [/^\/private/g],
+    };
+    const middleware = createHitKeepMiddleware(options);
+    const { ctx, flush } = createExecCtx();
+    const origin = () => new Response('failed', { status: 503, headers: { 'content-type': 'text/html' } });
+    const headers = { 'user-agent': 'GPTBot', 'cf-connecting-ip': '192.0.2.7', dnt: '1' };
+    const bot = new Request('https://site.example/', { headers });
+    await middleware(bot, {}, ctx, origin);
+    await middleware(new Request('https://site.example/', {
+      headers: { ...headers, 'user-agent': 'Mozilla/5' },
+    }), {}, ctx, origin);
+    const excluded = new Request('https://site.example/private', { headers: { ...headers, dnt: '0' } });
+    await middleware(excluded, {}, ctx, origin);
+    await middleware(excluded, {}, ctx, origin);
+    const ingest = new Request('https://site.example/hk/ingest', { method: 'POST', headers });
+    expect((await middleware(ingest, {}, ctx, origin)).status).toBe(204);
+    await flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const optedIn = createHitKeepMiddleware({ ...options, collectDnt: true });
+    await optedIn(bot, {}, ctx, origin);
+    await optedIn(ingest, {}, ctx, origin);
+    await middleware(new Request('https://site.example/hk/hk.js', { headers }), {}, ctx, origin);
+    await flush();
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      'https://analytics.example/api/sites/site/ingest/ai-fetch',
+      'https://analytics.example/ingest',
+      'https://analytics.example/hk.js',
+    ]);
+    expect(new Headers(fetchMock.mock.calls[1]![1]?.headers).get('dnt')).toBe('1');
+  });
+
+  it('preserves the DNT signal when a server-only site opts in', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
+    const middleware = createHitKeepMiddleware({
+      endpoint: 'https://analytics.example', token: 'test', mode: 'server-only', collectDnt: true, fetch: fetchMock,
+    });
+    const { ctx, flush } = createExecCtx();
+    await middleware(new Request('https://site.example/', {
+      headers: { 'user-agent': 'Mozilla/5', 'cf-connecting-ip': '192.0.2.7', dnt: '1' },
+    }), {}, ctx, () => new Response(null));
+    await flush();
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toMatchObject({ dnt: true });
+  });
+
+  it('reports bounded failures without leaking transport details or disrupting responses', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('private body', { status: 403 }))
+      .mockRejectedValueOnce(new Error('private transport details'))
+      .mockResolvedValueOnce(new Response('upstream error', { status: 503 }));
+    const onError = vi.fn(() => { throw new Error('callback failed'); });
+    const middleware = createHitKeepMiddleware({
+      endpoint: 'https://analytics.example', token: 'test', siteId: 'site', trackServerErrors: true,
+      onError, fetch: fetchMock,
+    });
+    const { ctx, flush } = createExecCtx();
+    const origin = new Response('failed', { status: 500, headers: { 'content-type': 'text/html' } });
+    for (const agent of ['Claude-SearchBot', 'Mozilla/5']) {
+      const request = new Request('https://site.example/private', {
+        headers: { 'user-agent': agent, 'cf-connecting-ip': '192.0.2.7' },
+      });
+      expect(await middleware(request, {}, ctx, () => origin)).toBe(origin);
+    }
+    await flush();
+    const script = await middleware(new Request('https://site.example/hk/hk.js'), {}, ctx, vi.fn());
+    expect(script.status).toBe(503);
+    expect(await script.text()).toBe('upstream error');
+    expect(onError.mock.calls).toEqual([
+      [new Error('HitKeep request failed (HTTP 403)'), { kind: 'ai-fetch' }],
+      [new Error('HitKeep request failed'), { kind: 'pageview' }],
+      [new Error('HitKeep request failed (HTTP 503)'), { kind: 'proxy' }],
+    ]);
+  });
+
   it('detects common AI crawler user agents', () => {
     expect(isAICrawlerUserAgent('Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.0')).toBe(true);
     expect(isAICrawlerUserAgent('ClaudeBot/1.0; +claudebot@anthropic.com')).toBe(true);
