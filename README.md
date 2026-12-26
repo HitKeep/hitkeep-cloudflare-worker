@@ -24,11 +24,23 @@ npm install github:HitKeep/hitkeep-cloudflare-worker
 
 ## Connect a site with OAuth
 
+After installing the package, check the CLI with `--help`. Setup requires a canonical HTTPS HitKeep URL and a Wrangler session for the intended project. OAuth consent creates a revocable site ingest token. Setup passes it to Wrangler through stdin as `HITKEEP_TOKEN`. For Pages it also creates `functions/_middleware.ts` if absent.
+
+**`init --dry-run` still completes OAuth and creates a real token.** It skips Wrangler and file changes. Revoke the test token in **Settings → API Clients** afterwards. `--no-open` only disables automatically opening the consent URL.
+
+For beta.5, use the installed script directly with an instance at the root of its domain.
+
 ```bash
-npx @hitkeep/cloudflare-worker@beta init --url https://cloud.hitkeep.eu
+node node_modules/@hitkeep/cloudflare-worker/dist/cli.js --help
+node node_modules/@hitkeep/cloudflare-worker/dist/cli.js init --url https://cloud.hitkeep.eu
 ```
 
-This opens HitKeep's OAuth consent screen in your browser, lets you pick a site, mints a revocable site-scoped ingest token, pipes `HITKEEP_TOKEN` directly into `wrangler secret put` (never printed or committed), and scaffolds `functions/_middleware.ts` for Cloudflare Pages.
+The unreleased checkout also supports the installed command and deployment prefixes. For `https://analytics.example/hitkeep/`, the CLI looks up `/.well-known/oauth-authorization-server/hitkeep` and requests the resource `https://analytics.example/hitkeep/api`.
+
+```bash
+npm exec -- hitkeep-cloudflare-worker --help
+npm exec -- hitkeep-cloudflare-worker init --url https://analytics.example/hitkeep
+```
 
 ## Wrap an existing Worker
 
@@ -121,6 +133,8 @@ return hitkeep(request, env, ctx, () => handleRequest(request, env, ctx));
 ## Contributing
 
 We welcome [AI-assisted contributions](https://github.com/HitKeep/.github/blob/main/CONTRIBUTING.md). Run `npm ci`, `npm run typecheck` and `npm test`. Mention the Worker mode you checked and remove tokens and visitor identifiers from examples.
+
+The test suite packs and installs the local package offline. It compares the installed command with direct execution and exercises dry run against a simulated issuer without opening a listener, contacting a service or creating credentials.
 
 ## License
 

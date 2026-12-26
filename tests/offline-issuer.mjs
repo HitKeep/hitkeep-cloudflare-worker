@@ -1,0 +1,52 @@
+// Preload only in the installed CLI subprocess. No listener, browser, network or Wrangler.
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import http from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
+
+const issuer = 'https://analytics.example/hitkeep';
+let callback;
+let warned = false;
+let minted = false;
+childProcess.spawn = () => assert.fail('Unexpected child process');
+http.createServer = handler => {
+  callback = handler;
+  return {
+    on() {}, listen(_port, _host, ready) { ready(); }, address() { return { port: 12345 }; }, close() {},
+  };
+};
+syncBuiltinESMExports();
+
+const log = console.log;
+console.log = message => {
+  if (message.includes('creates a site ingest token')) warned = true;
+  const authorization = message.match(/https:\/\/analytics\.example\/hitkeep\/oauth\/authorize\?\S+/);
+  if (authorization) {
+    const params = new URL(authorization[0]).searchParams;
+    assert.equal(params.get('resource'), issuer + '/api');
+    callback({ url: '/callback?code=fixture&state=' + params.get('state') }, {
+      writeHead(status) { assert.equal(status, 200); return this; }, end() {},
+    });
+  }
+  if (message.includes('HITKEEP_SITE_ID=')) assert.ok(minted);
+  log(message);
+};
+
+globalThis.fetch = async (url, init) => {
+  assert.ok(warned, 'Show token creation warning before OAuth');
+  switch (url) {
+    case 'https://analytics.example/.well-known/oauth-authorization-server/hitkeep':
+      return Response.json({ issuer, authorization_endpoint: issuer + '/oauth/authorize', token_endpoint: issuer + '/oauth/token' });
+    case issuer + '/oauth/token':
+      assert.equal(new URLSearchParams(init.body).get('resource'), issuer + '/api');
+      return Response.json({ access_token: 'fixture-secret-access' });
+    case issuer + '/api/integrations/sites':
+      return Response.json([{ id: 'fixture-site', domain: 'site.example' }]);
+    case issuer + '/api/integrations/sites/fixture-site/ingest-token':
+      assert.equal(init.method, 'POST');
+      minted = true;
+      return Response.json({ token: 'fixture-secret-ingest' });
+    default:
+      assert.fail('Unexpected request');
+  }
+};
