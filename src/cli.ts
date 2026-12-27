@@ -464,10 +464,24 @@ export async function runInit(args: InitCliArgs): Promise<void> {
 
   console.log('\nNext steps:');
   console.log(`  1. Ensure HITKEEP_URL=${args.url} and HITKEEP_SITE_ID=${selected.id} are set in your Cloudflare ${target === 'pages' ? 'Pages' : 'Worker'} vars.`);
-  if (args.mode === 'hybrid') {
-    console.log('  2. Set the tracker URL in your existing tag, e.g. <script defer src="/hk/hk.js?v=20261211"></script>.');
-    console.log('     Upgrading from before beta.5? Use a new, stable v value and refresh cached HTML to bypass old immutable scripts.');
+  console.log(trackingInstructions(target, args.mode));
+}
+
+export function trackingInstructions(target: 'worker' | 'pages', mode: HitKeepMode): string {
+  const integration = target === 'worker'
+    ? `Setup left your code unchanged. Use withHitKeep for an existing handler or createHitKeepProxyWorker for a standalone proxy. Set mode to '${mode}'.`
+    : `Check that your Pages middleware calls createHitKeepMiddleware with mode '${mode}'.`;
+  const steps = [`  2. ${integration}`];
+  if (mode === 'hybrid') {
+    steps.push('  3. After deployment, verify that /hk/hk.js?v=20261211 serves JavaScript. Adjust the prefix if configured.');
+    steps.push('     Update only the src of your existing tracker tag. Keep your consent checks and tracker options.');
+    steps.push('     Upgrading from before beta.5? Use a new, stable v value and refresh cached HTML to bypass old immutable scripts.');
+  } else if (mode === 'server-only') {
+    steps.push('  3. Apply visitor preferences on the server. Leave hk.js off these pages to avoid duplicate pageviews.');
+  } else {
+    steps.push('  3. Keep your browser tracker for pageviews. This mode reports AI crawler requests only.');
   }
+  return steps.join('\n');
 }
 
 async function main(): Promise<void> {

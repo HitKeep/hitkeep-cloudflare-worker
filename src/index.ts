@@ -399,15 +399,15 @@ function shouldTrackHtmlPageview(
 ): boolean {
   const method = request.method.toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') return false;
+  if (response.status === 204 || response.status === 205) return false;
   if (response.status >= 300 && response.status < 400) return false;
   if (STATIC_ASSET_EXT.test(url.pathname)) return false;
   if (isSpeculativeRequest(request.headers)) return false;
 
-  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
-  if (contentType && !contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
-    return false;
-  }
-  return true;
+  const contentType = response.headers.get('content-type');
+  if (!contentType) return true;
+  const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase();
+  return mediaType === 'text/html' || mediaType === 'application/xhtml+xml';
 }
 
 export function createHitKeepMiddleware<Env = unknown>(
