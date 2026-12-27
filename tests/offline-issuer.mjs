@@ -4,6 +4,7 @@ import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import http from 'node:http';
+import readline from 'node:readline/promises';
 import { syncBuiltinESMExports } from 'node:module';
 
 const issuer = 'https://analytics.example/hitkeep';
@@ -29,6 +30,17 @@ http.createServer = handler => {
     on() {}, listen(_port, _host, ready) { ready(); }, address() { return { port: 12345 }; }, close() {},
   };
 };
+const choices = process.env.HITKEEP_TEST_SITE_CHOICES?.split(',');
+if (choices?.[0]) {
+  readline.createInterface = () => ({
+    once() {},
+    question: async () => {
+      assert.ok(choices.length, 'No more site choices expected');
+      return choices.shift();
+    },
+    close() { assert.equal(choices.length, 0, 'Re-prompt until a listed site is selected'); },
+  });
+}
 syncBuiltinESMExports();
 
 const log = console.log;
@@ -55,11 +67,14 @@ globalThis.fetch = async (url, init) => {
       assert.equal(new URLSearchParams(init.body).get('resource'), issuer + '/api');
       return Response.json({ access_token: 'fixture-secret-access' });
     case issuer + '/api/integrations/sites':
-      return Response.json([{ id: 'fixture-site', domain: 'site.example' }]);
+      return Response.json([
+        ...(choices ? [{ id: 'other-site', domain: 'other.example' }] : []),
+        { id: 'fixture-site', domain: 'site.example' },
+      ]);
     case issuer + '/api/integrations/sites/fixture-site/ingest-token':
       assert.equal(init.method, 'POST');
       minted = true;
-      return Response.json({ token: 'fixture-secret-ingest' });
+      return Response.json({ token: 'fixture-secret-ingest', site_id: process.env.HITKEEP_TEST_WRONG_SITE ? 'other-site' : 'fixture-site' });
     default:
       assert.fail('Unexpected request');
   }
