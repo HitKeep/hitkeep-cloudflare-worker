@@ -309,7 +309,7 @@ function buildPagesMiddlewareTemplate(hitkeepUrl: string, siteId: string, mode: 
 
 interface Env {
   HITKEEP_URL?: string;
-  HITKEEP_TOKEN?: string;
+  HITKEEP_TOKEN: string;
   HITKEEP_SITE_ID?: string;
 }
 
@@ -331,7 +331,7 @@ export async function runInit(args: InitCliArgs): Promise<void> {
   console.log(args.dryRun
     ? '[dry-run] OAuth consent creates a site ingest token. Setup skips Wrangler and file writes. Revoke the test token in Settings → API Clients.'
     : 'After OAuth consent, setup creates a site ingest token and sets HITKEEP_TOKEN with Wrangler.' +
-      (target === 'pages' ? ' It creates functions/_middleware.ts if missing.' : ''));
+      (target === 'pages' ? ' It creates functions/_middleware.ts only when no TypeScript or JavaScript middleware exists.' : ''));
   const { verifier, challenge, state } = generatePKCE();
   const metadata = await discoverOAuth(args.url);
   const callback = await waitForOAuthCallback(state);
@@ -416,13 +416,15 @@ export async function runInit(args: InitCliArgs): Promise<void> {
   });
 
   if (target === 'pages') {
-    const middlewarePath = join(cwd, 'functions', '_middleware.ts');
-    if (!existsSync(middlewarePath)) {
-      mkdirSync(join(cwd, 'functions'), { recursive: true });
-      writeFileSync(middlewarePath, buildPagesMiddlewareTemplate(args.url, selected.id, args.mode), 'utf8');
-      console.log(`Created ${middlewarePath}`);
+    const functions = join(cwd, 'functions');
+    const middlewarePath = join(functions, '_middleware.ts');
+    const existing = [middlewarePath, join(functions, '_middleware.js')].find(existsSync);
+    if (existing) {
+      console.log(`Kept existing ${existing}. Add HitKeep to the existing middleware chain.`);
     } else {
-      console.log(`Kept existing ${middlewarePath}`);
+      mkdirSync(functions, { recursive: true });
+      writeFileSync(middlewarePath, buildPagesMiddlewareTemplate(args.url, selected.id, args.mode), { flag: 'wx' });
+      console.log(`Created ${middlewarePath}`);
     }
   }
 

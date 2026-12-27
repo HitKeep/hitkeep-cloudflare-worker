@@ -416,7 +416,7 @@ export function createHitKeepMiddleware<Env = unknown>(
   return async function hitkeepMiddleware(
     request: Request,
     env: Env,
-    ctx: ExecutionContext,
+    ctx: Pick<ExecutionContext, 'waitUntil'>,
     next: () => Promise<Response> | Response,
   ): Promise<Response> {
     const options =

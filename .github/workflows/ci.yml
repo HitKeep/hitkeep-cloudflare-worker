@@ -22,4 +22,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm run build
+      - name: Check the package entry points built by npm ci
+        run: |
+          test -s dist/index.d.ts
+          for entry in dist/index.js dist/cli.js; do
+            test -s "$entry"
+            node --check "$entry"
+          done
