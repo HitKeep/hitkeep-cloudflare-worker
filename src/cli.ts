@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -43,6 +44,19 @@ export function generatePKCE(): { verifier: string; challenge: string; state: st
   return { verifier, challenge, state };
 }
 
+function issuerURLs(raw: string) {
+  const match = /^https:\/\/([^/?#@\\%\s]+)(\/[^?#\\%\s]*)?$/.exec(raw);
+  const issuer = new URL(raw);
+  // Compare before URL normalization can hide dot segments or escaped paths.
+  if (!match || issuer.port === '0' || issuer.pathname.includes('//') || (match[2] ?? '/') !== issuer.pathname) {
+    throw new Error('Use a canonical HTTPS HitKeep URL with an optional unescaped deployment prefix.');
+  }
+  // HitKeep keeps explicit ports (including :443) in the resource identifier.
+  const origin = `https://${match[1]!.toLowerCase()}`;
+  const prefix = issuer.pathname.replace(/\/$/, '');
+  return { base: origin + prefix, metadata: `${origin}/.well-known/oauth-authorization-server${prefix}` };
+}
+
 export function parseArgs(argv: string[]): { command: string; args: InitCliArgs } {
   const command = argv[0] ?? 'help';
   const args: InitCliArgs = {
@@ -51,13 +65,18 @@ export function parseArgs(argv: string[]): { command: string; args: InitCliArgs 
     dryRun: false,
     noOpen: false,
   };
+  if (argv.includes('--help') || argv.includes('-h')) return { command: 'help', args };
   for (let i = 1; i < argv.length; i++) {
     const flag = argv[i];
-    if (flag === '--url' && argv[i + 1]) {
-      args.url = argv[++i]!.replace(/\/+$/, '');
-    } else if (flag === '--project' && argv[i + 1]) {
+    if ((flag === '--url' || flag === '--project' || flag === '--mode') &&
+        (!argv[i + 1] || argv[i + 1]!.startsWith('-'))) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    if (flag === '--url') {
+      args.url = issuerURLs(argv[++i]!).base;
+    } else if (flag === '--project') {
       args.project = argv[++i]!;
-    } else if (flag === '--mode' && argv[i + 1]) {
+    } else if (flag === '--mode') {
       const m = argv[++i]!;
       if (m === 'hybrid' || m === 'ai-fetch' || m === 'server-only') {
         args.mode = m;
@@ -72,6 +91,8 @@ export function parseArgs(argv: string[]): { command: string; args: InitCliArgs 
       args.dryRun = true;
     } else if (flag === '--no-open') {
       args.noOpen = true;
+    } else {
+      throw new Error('Unknown option. Run hitkeep-cloudflare-worker --help for usage.');
     }
   }
   return { command, args };
@@ -93,14 +114,15 @@ export async function discoverOAuth(
   hitkeepUrl: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<OAuthMetadata> {
-  const base = hitkeepUrl.replace(/\/+$/, '');
-  const res = await fetchImpl(`${base}/.well-known/oauth-authorization-server`);
+  const { base, metadata } = issuerURLs(hitkeepUrl);
+  const res = await fetchImpl(metadata, { redirect: 'error' });
   if (!res.ok) {
     throw new Error(`Failed to discover OAuth metadata (${res.status}) at ${base}`);
   }
-  const data = (await res.json()) as Partial<OAuthMetadata>;
-  if (!data.authorization_endpoint || !data.token_endpoint) {
-    throw new Error('OAuth metadata missing authorization_endpoint or token_endpoint');
+  const data = (await res.json()) as Partial<OAuthMetadata> & { issuer?: string };
+  if (data.issuer !== base || data.authorization_endpoint !== `${base}/oauth/authorize` ||
+      data.token_endpoint !== `${base}/oauth/token`) {
+    throw new Error('OAuth metadata does not match the HitKeep issuer');
   }
   return {
     authorization_endpoint: data.authorization_endpoint,
@@ -287,14 +309,14 @@ function buildPagesMiddlewareTemplate(hitkeepUrl: string, siteId: string, mode: 
 
 interface Env {
   HITKEEP_URL?: string;
-  HITKEEP_TOKEN?: string;
+  HITKEEP_TOKEN: string;
   HITKEEP_SITE_ID?: string;
 }
 
 const hitkeep = createHitKeepMiddleware<Env>((env) => ({
-  endpoint: env.HITKEEP_URL || '${hitkeepUrl}',
+  endpoint: env.HITKEEP_URL || ${JSON.stringify(hitkeepUrl)},
   token: env.HITKEEP_TOKEN,
-  siteId: env.HITKEEP_SITE_ID || '${siteId}',
+  siteId: env.HITKEEP_SITE_ID || ${JSON.stringify(siteId)},
   mode: '${mode}',
 }));
 
@@ -306,6 +328,10 @@ export const onRequest: PagesFunction<Env> = (context) =>
 export async function runInit(args: InitCliArgs): Promise<void> {
   const cwd = process.cwd();
   const target = args.target ?? detectCloudflareTarget(cwd);
+  console.log(args.dryRun
+    ? '[dry-run] OAuth consent creates a site ingest token. Setup skips Wrangler and file writes. Revoke the test token in Settings → API Clients.'
+    : 'After OAuth consent, setup creates a site ingest token and sets HITKEEP_TOKEN with Wrangler.' +
+      (target === 'pages' ? ' It creates functions/_middleware.ts only when no TypeScript or JavaScript middleware exists.' : ''));
   const { verifier, challenge, state } = generatePKCE();
   const metadata = await discoverOAuth(args.url);
   const callback = await waitForOAuthCallback(state);
@@ -390,13 +416,15 @@ export async function runInit(args: InitCliArgs): Promise<void> {
   });
 
   if (target === 'pages') {
-    const middlewarePath = join(cwd, 'functions', '_middleware.ts');
-    if (!existsSync(middlewarePath)) {
-      mkdirSync(join(cwd, 'functions'), { recursive: true });
-      writeFileSync(middlewarePath, buildPagesMiddlewareTemplate(args.url, selected.id, args.mode), 'utf8');
-      console.log(`Created ${middlewarePath}`);
+    const functions = join(cwd, 'functions');
+    const middlewarePath = join(functions, '_middleware.ts');
+    const existing = [middlewarePath, join(functions, '_middleware.js')].find(existsSync);
+    if (existing) {
+      console.log(`Kept existing ${existing}. Add HitKeep to the existing middleware chain.`);
     } else {
-      console.log(`Kept existing ${middlewarePath}`);
+      mkdirSync(functions, { recursive: true });
+      writeFileSync(middlewarePath, buildPagesMiddlewareTemplate(args.url, selected.id, args.mode), { flag: 'wx' });
+      console.log(`Created ${middlewarePath}`);
     }
   }
 
@@ -415,19 +443,20 @@ async function main(): Promise<void> {
     return;
   }
   console.log(`Usage:
-  npx @hitkeep/cloudflare-worker init [options]
+  hitkeep-cloudflare-worker init [options]
 
 Options:
+  --help, -h           Print this help without starting setup
   --url <url>          HitKeep URL (default: ${DEFAULT_HITKEEP_URL})
   --project <name>     Cloudflare Pages project name
   --mode <mode>        hybrid | ai-fetch | server-only (default: hybrid)
   --pages              Force Cloudflare Pages target
   --worker             Force Cloudflare Workers target
-  --dry-run            Verify OAuth + token minting without writing secrets/files
+  --dry-run            Run OAuth and create a real site token. Skip Wrangler and file writes.
   --no-open            Print OAuth URL instead of opening browser`);
 }
 
-if (process.argv[1]?.endsWith('cli.js') || process.argv[1]?.endsWith('cli.ts')) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));
     process.exitCode = 1;

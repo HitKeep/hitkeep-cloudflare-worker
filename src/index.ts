@@ -1,3 +1,5 @@
+import { crawlerProducts } from './crawler-products.js';
+
 export type HitKeepMode = 'hybrid' | 'ai-fetch' | 'server-only';
 
 export interface HitKeepWorkerOptions {
@@ -23,7 +25,7 @@ export interface HitKeepWorkerOptions {
   trackServerErrors?: boolean;
   /**
    * Controls which user agents are forwarded to `/ingest/ai-fetch`.
-   * - `'auto'` (default): fast-path matches known AI crawlers/assistants before calling HitKeep.
+   * - `'auto'` (default): matches declared search and training crawlers, excluding assistants.
    * - `'all'`: forwards every request's user-agent to HitKeep for server-side classification.
    */
   aiUserAgents?: 'auto' | 'all';
@@ -90,9 +92,6 @@ export interface TrackEventInput {
   fetch?: typeof fetch;
 }
 
-const AI_CRAWLER_PATTERN =
-  /\b(GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|Claude-User|anthropic-ai|PerplexityBot|Perplexity-User|Google-Extended|Applebot-Extended|Bytespider|CCBot|DuckAssistBot|Meta-ExternalAgent|Meta-ExternalFetcher|MistralAI-User|cohere-ai|Diffbot|Amazonbot|YouBot|PhindBot|Timpibot|PetalBot)\b/i;
-
 const STATIC_ASSET_EXT =
   /\.(?:js|mjs|cjs|css|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|otf|mp4|webm|mp3|ogg|wav|pdf|zip|gz|br|xml|txt|json|webmanifest)$/i;
 
@@ -105,8 +104,12 @@ const ALLOWED_PROXY_POST_PATHS = new Set([
 ]);
 
 export function isAICrawlerUserAgent(userAgent: string | null | undefined): boolean {
-  if (!userAgent) return false;
-  return AI_CRAWLER_PATTERN.test(userAgent);
+  if (!userAgent || !/bot|crawl|spider/i.test(userAgent)) return false;
+  for (const field of userAgent.toLowerCase().split(/[ \t;(),]+/)) {
+    const product = field.split('/', 1)[0];
+    if (product && crawlerProducts.has(product)) return true;
+  }
+  return false;
 }
 
 function normalizeEndpoint(endpoint: string): string {
@@ -126,8 +129,9 @@ function isExcludedPath(pathname: string, rules?: ReadonlyArray<string | RegExp>
   for (const rule of rules) {
     if (typeof rule === 'string') {
       if (pathname === rule || pathname.startsWith(rule)) return true;
-    } else if (rule.test(pathname)) {
-      return true;
+    } else {
+      if (rule.global || rule.sticky) rule.lastIndex = 0;
+      if (rule.test(pathname)) return true;
     }
   }
   return false;
@@ -270,6 +274,32 @@ export async function trackEvent(input: TrackEventInput): Promise<Response> {
   );
 }
 
+async function reportFailure(
+  options: HitKeepWorkerOptions,
+  kind: 'ai-fetch' | 'pageview' | 'proxy',
+  status?: number,
+): Promise<void> {
+  try {
+    const message = status ? `HitKeep request failed (HTTP ${status})` : 'HitKeep request failed';
+    await options.onError?.(new Error(message), { kind });
+  } catch {
+    // Diagnostics must never change the response or reject the background task.
+  }
+}
+
+async function observeIngest(
+  request: Promise<Response>,
+  options: HitKeepWorkerOptions,
+  kind: 'ai-fetch' | 'pageview',
+): Promise<void> {
+  try {
+    const response = await request;
+    if (!response.ok) return reportFailure(options, kind, response.status);
+  } catch {
+    return reportFailure(options, kind);
+  }
+}
+
 async function handleFirstPartyProxy(
   request: Request,
   subpath: string,
@@ -296,6 +326,9 @@ async function handleFirstPartyProxy(
   const allowed = isScript || (method === 'POST' && ALLOWED_PROXY_POST_PATHS.has(subpath));
   if (!allowed) {
     return new Response('Not Found', { status: 404 });
+  }
+  if (!isScript && !options.collectDnt && request.headers.get('dnt') === '1') {
+    return new Response(null, { status: 204 });
   }
 
   const upstreamHeaders = new Headers();
@@ -340,11 +373,12 @@ async function handleFirstPartyProxy(
       cf: isScript ? { cacheTtlByStatus: { '100-599': -1 } } : undefined,
     });
     const responseHeaders = new Headers(upstreamResponse.headers);
+    const failed = !upstreamResponse.ok && !(isScript && upstreamResponse.status === 304);
+    if (failed) void reportFailure(options, 'proxy', upstreamResponse.status);
     if (isScript) {
       const policy = responseHeaders.get('cache-control') ?? 'private, max-age=60';
       const bounded = policy.replace(/\b(s-maxage|max-age)\s*=\s*"?(\d+)"?/gi, (_, name: string, age: string) =>
         `${name}=${Math.min(Number(age), name.toLowerCase() === 's-maxage' ? 300 : 60)}`);
-      const failed = !upstreamResponse.ok && upstreamResponse.status !== 304;
       responseHeaders.set('Cache-Control', failed || /\bimmutable\b/i.test(policy) ? 'no-store' : bounded);
     }
     return new Response(upstreamResponse.body, {
@@ -352,8 +386,8 @@ async function handleFirstPartyProxy(
       statusText: upstreamResponse.statusText,
       headers: responseHeaders,
     });
-  } catch (error) {
-    options.onError?.(error, { kind: 'proxy' });
+  } catch {
+    void reportFailure(options, 'proxy');
     return new Response(null, { status: 502, headers: { 'Cache-Control': 'no-store' } });
   }
 }
@@ -362,15 +396,12 @@ function shouldTrackHtmlPageview(
   request: Request,
   response: Response,
   url: URL,
-  options: HitKeepWorkerOptions,
 ): boolean {
   const method = request.method.toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') return false;
   if (response.status >= 300 && response.status < 400) return false;
   if (STATIC_ASSET_EXT.test(url.pathname)) return false;
   if (isSpeculativeRequest(request.headers)) return false;
-  if (!options.collectDnt && request.headers.get('dnt') === '1') return false;
-  if (isExcludedPath(url.pathname, options.excludePaths)) return false;
 
   const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
   if (contentType && !contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
@@ -385,7 +416,7 @@ export function createHitKeepMiddleware<Env = unknown>(
   return async function hitkeepMiddleware(
     request: Request,
     env: Env,
-    ctx: ExecutionContext,
+    ctx: Pick<ExecutionContext, 'waitUntil'>,
     next: () => Promise<Response> | Response,
   ): Promise<Response> {
     const options =
@@ -403,25 +434,17 @@ export function createHitKeepMiddleware<Env = unknown>(
     const response = await next();
     const elapsedMs = Date.now() - startedAt;
 
-    if (!options.endpoint || !options.token) {
+    const dnt = request.headers.get('dnt') === '1';
+    if (!options.endpoint || !options.token || (dnt && !options.collectDnt) ||
+        isExcludedPath(url.pathname, options.excludePaths)) {
       return response;
     }
 
     const userAgent = request.headers.get('user-agent') ?? '';
+    const crawler = isAICrawlerUserAgent(userAgent);
     const clientIp = getClientIP(request.headers);
-    const contentType = response.headers.get('content-type') ?? undefined;
-    const contentLengthHeader = response.headers.get('content-length');
-    const bytesServed =
-      contentLengthHeader && /^\d+$/.test(contentLengthHeader)
-        ? Number.parseInt(contentLengthHeader, 10)
-        : undefined;
-
-    const shouldReportAI =
-      Boolean(options.siteId) &&
-      !isExcludedPath(url.pathname, options.excludePaths) &&
-      (options.aiUserAgents === 'all' || isAICrawlerUserAgent(userAgent));
-
-    if (shouldReportAI && options.siteId) {
+    if (options.siteId && (crawler || options.aiUserAgents === 'all')) {
+      const length = response.headers.get('content-length');
       const task = trackAIFetch({
         endpoint: options.endpoint,
         siteId: options.siteId,
@@ -429,28 +452,21 @@ export function createHitKeepMiddleware<Env = unknown>(
         path: url.pathname,
         hostname: url.hostname,
         statusCode: response.status,
-        contentType,
+        contentType: response.headers.get('content-type') ?? undefined,
         responseMs: elapsedMs,
-        bytesServed,
+        bytesServed: length && /^\d+$/.test(length) ? Number.parseInt(length, 10) : undefined,
         userAgent,
         visitorIp: clientIp || undefined,
         timeoutMs: options.timeoutMs,
         fetch: options.fetch,
-      }).catch((error) => {
-        options.onError?.(error, { kind: 'ai-fetch' });
       });
-      ctx.waitUntil(task);
+      ctx.waitUntil(observeIngest(task, options, 'ai-fetch'));
     }
 
     const shouldReportPageview =
-      (mode === 'server-only' && !isAICrawlerUserAgent(userAgent) && shouldTrackHtmlPageview(request, response, url, options)) ||
-      (mode === 'hybrid' &&
-        Boolean(options.trackServerErrors) &&
-        response.status >= 500 &&
-        !isAICrawlerUserAgent(userAgent) &&
-        shouldTrackHtmlPageview(request, response, url, options));
+      mode === 'server-only' || (mode === 'hybrid' && options.trackServerErrors && response.status >= 500);
 
-    if (shouldReportPageview && clientIp) {
+    if (shouldReportPageview && !crawler && clientIp && shouldTrackHtmlPageview(request, response, url)) {
       const task = trackPageview({
         endpoint: options.endpoint,
         token: options.token,
@@ -459,14 +475,12 @@ export function createHitKeepMiddleware<Env = unknown>(
         userAgent,
         referrer: request.headers.get('referer') ?? undefined,
         language: request.headers.get('accept-language')?.split(',')[0]?.trim() || undefined,
-        dnt: request.headers.get('dnt') === '1',
+        dnt,
         statusCode: response.status,
         timeoutMs: options.timeoutMs,
         fetch: options.fetch,
-      }).catch((error) => {
-        options.onError?.(error, { kind: 'pageview' });
       });
-      ctx.waitUntil(task);
+      ctx.waitUntil(observeIngest(task, options, 'pageview'));
     }
 
     return response;

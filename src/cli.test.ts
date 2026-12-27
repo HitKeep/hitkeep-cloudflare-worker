@@ -43,6 +43,41 @@ describe('@hitkeep/cloudflare-worker CLI', () => {
       noOpen: false,
     });
     expect(() => parseArgs(['init', '--mode', 'bogus'])).toThrow(/Invalid --mode/);
+    expect(() => parseArgs(['init', '--project', '--dry-run'])).toThrow();
+    expect(() => parseArgs(['init', '--dryrun'])).toThrow();
+    expect(parseArgs(['init', '--help']).command).toBe('help');
+    expect(parseArgs(['init', '--url', 'https://EXAMPLE.test:443/prefix/']).args.url).toBe('https://example.test:443/prefix');
+  });
+
+  it.each([
+    ['https://analytics.example', ''],
+    ['https://analytics.example/', ''],
+    ['https://analytics.example/hitkeep', '/hitkeep'],
+    ['https://analytics.example/hitkeep/', '/hitkeep'],
+    ['https://analytics.example/team/hitkeep/', '/team/hitkeep'],
+  ])('discovers the publisher metadata for %s', async (url, prefix) => {
+    const issuer = 'https://analytics.example' + prefix;
+    const endpoints = { authorization_endpoint: issuer + '/oauth/authorize', token_endpoint: issuer + '/oauth/token' };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ issuer, ...endpoints }));
+    expect(await discoverOAuth(url, fetchMock)).toEqual(endpoints);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://analytics.example/.well-known/oauth-authorization-server' + prefix);
+  });
+
+  it.each(['http://example.test', 'https://user@example.test', 'https://example.test/../x',
+    'https://example.test/a//b', 'https://example.test/%2fadmin', 'https://example.test/?query', 'https://example.test/#',
+  ])('rejects ambiguous or insecure issuers before discovery', async (url) => {
+    const fetchMock = vi.fn<typeof fetch>();
+    await expect(discoverOAuth(url, fetchMock)).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['issuer', 'authorization_endpoint', 'token_endpoint'])('rejects mismatched %s metadata', async (field) => {
+    const issuer = 'https://analytics.example/hitkeep';
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      issuer, authorization_endpoint: issuer + '/oauth/authorize', token_endpoint: issuer + '/oauth/token',
+      [field]: 'https://other.example/hitkeep',
+    }));
+    await expect(discoverOAuth(issuer, fetchMock)).rejects.toThrow(/issuer/);
   });
 
   it('discovers OAuth endpoints, exchanges code, lists consented sites, and mints a site ingest token', async () => {
@@ -50,6 +85,7 @@ describe('@hitkeep/cloudflare-worker CLI', () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
+            issuer: 'https://cloud.hitkeep.eu',
             authorization_endpoint: 'https://cloud.hitkeep.eu/oauth/authorize',
             token_endpoint: 'https://cloud.hitkeep.eu/oauth/token',
           }),
