@@ -46,6 +46,11 @@ describe('@hitkeep/cloudflare-worker CLI', () => {
     expect(() => parseArgs(['init', '--project', '--dry-run'])).toThrow();
     expect(() => parseArgs(['init', '--dryrun'])).toThrow();
     expect(parseArgs(['init', '--help']).command).toBe('help');
+    expect(() => parseArgs(['setup'])).toThrow(/Unknown command/);
+    expect(() => parseArgs(['init', '--worker', '--pages'])).toThrow(/both/);
+    expect(() => parseArgs(['init', '--pages', '--worker'])).toThrow(/both/);
+    expect(() => parseArgs(['init', '--project', '  '])).toThrow(/project/);
+    expect(() => parseArgs(['init', '--site', 'other'])).toThrow(/Unknown option/);
     expect(parseArgs(['init', '--url', 'https://EXAMPLE.test:443/prefix/']).args.url).toBe('https://example.test:443/prefix');
   });
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
@@ -66,10 +66,12 @@ export function parseArgs(argv: string[]): { command: string; args: InitCliArgs 
     noOpen: false,
   };
   if (argv.includes('--help') || argv.includes('-h')) return { command: 'help', args };
+  if (command !== 'init' && command !== 'help') throw new Error('Unknown command. Run hitkeep-cloudflare-worker --help for usage.');
+  if (argv.includes('--worker') && argv.includes('--pages')) throw new Error('Passing both --worker and --pages is ambiguous. Choose one target.');
   for (let i = 1; i < argv.length; i++) {
     const flag = argv[i];
     if ((flag === '--url' || flag === '--project' || flag === '--mode') &&
-        (!argv[i + 1] || argv[i + 1]!.startsWith('-'))) {
+        (!argv[i + 1]?.trim() || argv[i + 1]!.startsWith('-'))) {
       throw new Error(`Missing value for ${flag}`);
     }
     if (flag === '--url') {
@@ -206,6 +208,9 @@ export async function mintSiteIngestToken(params: {
   if (!data.token) {
     throw new Error('Ingest token response missing token');
   }
+  if (data.site_id != null && data.site_id !== params.siteId) {
+    throw new Error('HitKeep returned a token for a different site. Check the new token in Settings → API Clients before retrying.');
+  }
   return { token: data.token, site_id: data.site_id ?? params.siteId, name: data.name ?? params.name };
 }
 
@@ -283,7 +288,7 @@ function waitForOAuthCallback(expectedState: string): Promise<{
       }
       res
         .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-        .end('<!doctype html><html><body><h2>HitKeep connected</h2><p>You can close this tab and return to your terminal.</p></body></html>');
+        .end('<!doctype html><html><body><h2>Authorization received</h2><p>Return to your terminal to finish setup.</p></body></html>');
       settleCode?.(code);
       server.close();
     });
@@ -325,9 +330,30 @@ export const onRequest: PagesFunction<Env> = (context) =>
 `;
 }
 
+function checkPagesDestination(cwd: string): void {
+  const dir = join(cwd, 'functions');
+  const parent = existsSync(dir) ? dir : cwd;
+  if (!statSync(parent).isDirectory()) throw new Error('Expected functions to be a directory.');
+  const existing = ['_middleware.ts', '_middleware.js'].map(name => join(dir, name)).find(existsSync);
+  if (existing) {
+    if (!statSync(existing).isFile()) throw new Error('Expected a regular middleware file at ' + existing);
+    return;
+  }
+  try {
+    accessSync(parent, constants.W_OK | constants.X_OK);
+  } catch {
+    throw new Error('Cannot create functions/_middleware.ts. Check the project directory permissions.');
+  }
+}
+
 export async function runInit(args: InitCliArgs): Promise<void> {
   const cwd = process.cwd();
   const target = args.target ?? detectCloudflareTarget(cwd);
+  if (args.project && target !== 'pages') throw new Error('Use --pages --project NAME for Pages or omit --project for a Worker.');
+  if (target === 'pages' && !args.dryRun) checkPagesDestination(cwd);
+  const project = args.project ? ` (${args.project})` : '';
+  console.log(`Target: Cloudflare ${target === 'pages' ? 'Pages' : 'Worker'}${project} | Mode: ${args.mode}`);
+  if (!args.dryRun) console.log('Check the Wrangler account and project before approving access.');
   console.log(args.dryRun
     ? '[dry-run] OAuth consent creates a site ingest token. Setup skips Wrangler and file writes. Revoke the test token in Settings → API Clients.'
     : 'After OAuth consent, setup creates a site ingest token and sets HITKEEP_TOKEN with Wrangler.' +
@@ -378,9 +404,18 @@ export async function runInit(args: InitCliArgs): Promise<void> {
     try {
       console.log('Select a site:');
       sites.forEach((s, idx) => console.log(`  [${idx + 1}] ${s.domain} (${s.id})`));
-      const answer = await rl.question('Site number [1]: ');
-      const index = Math.max(0, Math.min(sites.length - 1, (Number.parseInt(answer, 10) || 1) - 1));
-      selected = sites[index]!;
+      const closed = new Promise<never>((_, reject) => {
+        rl.once('close', () => reject(new Error('Site selection cancelled. No site token was created.')));
+      });
+      for (;;) {
+        const answer = (await Promise.race([rl.question('Site number [1]: '), closed])).trim();
+        if (answer === '') break;
+        if (/^[1-9][0-9]*$/.test(answer) && Number(answer) <= sites.length) {
+          selected = sites[Number(answer) - 1]!;
+          break;
+        }
+        console.log(`Enter a site number from 1 to ${sites.length} or press Enter for the first site.`);
+      }
     } finally {
       rl.close();
     }
@@ -397,7 +432,6 @@ export async function runInit(args: InitCliArgs): Promise<void> {
   });
 
   console.log(`\nConnected site: ${selected.domain} (${selected.id})`);
-  console.log(`Target: Cloudflare ${target === 'pages' ? 'Pages' : 'Worker'} | Mode: ${args.mode}`);
 
   if (args.dryRun) {
     console.log('\n[dry-run] Skipping wrangler secret upload and file scaffolding.');
@@ -420,7 +454,7 @@ export async function runInit(args: InitCliArgs): Promise<void> {
     const middlewarePath = join(functions, '_middleware.ts');
     const existing = [middlewarePath, join(functions, '_middleware.js')].find(existsSync);
     if (existing) {
-      console.log(`Kept existing ${existing}. Add HitKeep to the existing middleware chain.`);
+      console.log(`Kept existing ${existing}. Add HitKeep to the chain if missing. Check the site, URL and mode before deploying.`);
     } else {
       mkdirSync(functions, { recursive: true });
       writeFileSync(middlewarePath, buildPagesMiddlewareTemplate(args.url, selected.id, args.mode), { flag: 'wx' });

@@ -24,6 +24,8 @@ npm install @hitkeep/cloudflare-worker@beta
 
 After installing the package, check the CLI with `--help`. Setup requires a canonical HTTPS HitKeep URL and a Wrangler session for the intended project. OAuth consent creates a revocable site ingest token. Setup passes it to Wrangler through stdin as `HITKEEP_TOKEN`. For Pages it creates `functions/_middleware.ts` unless a [JavaScript or TypeScript middleware file](https://developers.cloudflare.com/pages/functions/middleware/) already exists. If you have one, integrate HitKeep into the existing chain.
 
+Before approving access, check the target and mode in the terminal and confirm the active Wrangler account. For Pages, pass `--pages --project YOUR_PROJECT`. For a Worker, pass `--worker` from its project directory. If you authorize several sites, enter the number beside the domain you want. Pressing Enter selects the first site. Invalid input prompts again. Ending input cancels the selection before a site token is created.
+
 **`init --dry-run` still completes OAuth and creates a real token.** It skips Wrangler and file changes. Revoke the test token in **Settings → API Clients** afterwards. `--no-open` only disables automatically opening the consent URL.
 
 For HitKeep Cloud, use the address of your region. The example uses the EU region. For the US, use `https://cloud.hitkeep.com`.
@@ -33,7 +35,7 @@ node node_modules/@hitkeep/cloudflare-worker/dist/cli.js --help
 node node_modules/@hitkeep/cloudflare-worker/dist/cli.js init --url https://cloud.hitkeep.eu
 ```
 
-In beta.6, the installed command also supports self-hosted sites with a deployment prefix. For `https://analytics.example/hitkeep/`, the CLI looks up `/.well-known/oauth-authorization-server/hitkeep` and requests the resource `https://analytics.example/hitkeep/api`.
+The installed command also supports self-hosted sites with a deployment prefix. For `https://analytics.example/hitkeep/`, the CLI looks up `/.well-known/oauth-authorization-server/hitkeep` and requests the resource `https://analytics.example/hitkeep/api`.
 
 ```bash
 npm exec -- hitkeep-cloudflare-worker --help
@@ -85,7 +87,7 @@ The Worker reports matching page requests such as `OAI-SearchBot` through AI fet
 | `'ai-fetch'` | You already use a HitKeep Cloud custom tracking domain | Tracks AI crawlers only (`ai_fetches` table). Zero overlap with `hk.js`. |
 | `'server-only'` | You do **not** load `hk.js` | Tracks HTML pageviews (`POST /api/ingest/server/pageview`) + AI crawlers. Skips assets, redirects, prefetch, JSON/API, and `DNT: 1`. |
 
-### Crawler matching and privacy in beta.6
+### Crawler matching and privacy
 
 The default `aiUserAgents: 'auto'` matches complete, case-insensitive crawler products such as `Claude-SearchBot/1.0`. The [Worker snapshot](https://github.com/HitKeep/hitkeep-cloudflare-worker/blob/v0.1.0-beta.6/src/crawler-products.ts) covers the 62 single-product search and training entries with `bot`, `crawl` or `spider` in [HitKeep’s December 16 catalog](https://github.com/HitKeep/hitkeep/blob/22055fc303ba61d77582ee5709730f43e9b8b5d2/aianalytics/default_ai_agents.json). A name in a URL or a longer product name does not match.
 
@@ -116,7 +118,7 @@ export default createHitKeepProxyWorker((env: {
 
 For Pages, add `--pages --project YOUR_PROJECT` to the setup command. Keep existing middleware and call the next handler once. Use the Wrangler secret for `HITKEEP_TOKEN` and set `HITKEEP_URL` and `HITKEEP_SITE_ID` as project variables.
 
-Upgrading from beta.5? Install beta.6 to fix TS2739 and pass the Pages context directly. Setup preserves existing files. In previously generated code, make `HITKEEP_TOKEN: string` required to avoid TS2345 with `exactOptionalPropertyTypes`.
+Upgrading from beta.5? Install beta.7 to fix TS2739 and pass the Pages context directly. Setup preserves existing files. In previously generated code, make `HITKEEP_TOKEN: string` required to avoid TS2345 with `exactOptionalPropertyTypes`.
 
 ```ts
 import { createHitKeepMiddleware } from '@hitkeep/cloudflare-worker';
