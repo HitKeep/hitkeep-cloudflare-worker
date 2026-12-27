@@ -87,6 +87,8 @@ The Worker reports matching page requests such as `OAI-SearchBot` through AI fet
 | `'ai-fetch'` | You already use a HitKeep Cloud custom tracking domain | Tracks AI crawlers only (`ai_fetches` table). Zero overlap with `hk.js`. |
 | `'server-only'` | You do **not** load `hk.js` | Tracks HTML pageviews (`POST /api/ingest/server/pageview`) + AI crawlers. Skips assets, redirects, prefetch, JSON/API, and `DNT: 1`. |
 
+For server-side pageviews, the Worker checks GET and HEAD requests. It skips empty 204 and 205 responses. When a response declares a content type, the media type must be `text/html` or `application/xhtml+xml`. A missing header still permits tracking. Set the correct content type on API responses.
+
 ### Crawler matching and privacy
 
 The default `aiUserAgents: 'auto'` matches complete, case-insensitive crawler products such as `Claude-SearchBot/1.0`. The [Worker snapshot](https://github.com/HitKeep/hitkeep-cloudflare-worker/blob/v0.1.0-beta.6/src/crawler-products.ts) covers the 62 single-product search and training entries with `bot`, `crawl` or `spider` in [HitKeep’s December 16 catalog](https://github.com/HitKeep/hitkeep/blob/22055fc303ba61d77582ee5709730f43e9b8b5d2/aianalytics/default_ai_agents.json). A name in a URL or a longer product name does not match.
@@ -118,7 +120,7 @@ export default createHitKeepProxyWorker((env: {
 
 For Pages, add `--pages --project YOUR_PROJECT` to the setup command. Keep existing middleware and call the next handler once. Use the Wrangler secret for `HITKEEP_TOKEN` and set `HITKEEP_URL` and `HITKEEP_SITE_ID` as project variables.
 
-Upgrading from beta.5? Install beta.7 to fix TS2739 and pass the Pages context directly. Setup preserves existing files. In previously generated code, make `HITKEEP_TOKEN: string` required to avoid TS2345 with `exactOptionalPropertyTypes`.
+Upgrading from beta.5? Install beta.8 to fix TS2739 and pass the Pages context directly. Setup preserves existing files. In previously generated code, make `HITKEEP_TOKEN: string` required to avoid TS2345 with `exactOptionalPropertyTypes`.
 
 ```ts
 import { createHitKeepMiddleware } from '@hitkeep/cloudflare-worker';

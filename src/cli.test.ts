@@ -10,6 +10,7 @@ import {
   mintSiteIngestToken,
   parseArgs,
   putWranglerSecret,
+  trackingInstructions,
 } from './cli';
 
 describe('@hitkeep/cloudflare-worker CLI', () => {
@@ -19,6 +20,23 @@ describe('@hitkeep/cloudflare-worker CLI', () => {
     expect(pkce.challenge.length).toBeGreaterThanOrEqual(40);
     expect(pkce.state.length).toBeGreaterThanOrEqual(20);
     expect(pkce.verifier).not.toBe(pkce.challenge);
+  });
+
+  it.each(['worker', 'pages'] as const)('explains how to finish tracker setup for %s', target => {
+    const integration = target === 'worker' ? 'withHitKeep' : 'createHitKeepMiddleware';
+    const hybrid = trackingInstructions(target, 'hybrid');
+    expect(hybrid).toContain(integration);
+    expect(hybrid).toContain('/hk/hk.js?v=');
+    expect(hybrid.indexOf(integration)).toBeLessThan(hybrid.indexOf('/hk/hk.js'));
+    expect(hybrid).toContain('consent');
+    const server = trackingInstructions(target, 'server-only');
+    expect(server).toContain('server-only');
+    expect(server).toContain('duplicate pageviews');
+    expect(server).not.toContain('/hk/hk.js');
+    const ai = trackingInstructions(target, 'ai-fetch');
+    expect(ai).toContain('ai-fetch');
+    expect(ai).toContain('browser tracker');
+    expect(ai).not.toContain('/hk/hk.js');
   });
 
   it('parses init flags cleanly and rejects invalid modes', () => {

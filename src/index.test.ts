@@ -326,6 +326,30 @@ describe('@hitkeep/cloudflare-worker', () => {
     expect(headers.has('x-hitkeep-visitor-ip')).toBe(false);
   });
 
+  it.each([
+    [204, undefined, 0],
+    [205, 'text/html', 0],
+    [200, 'multipart/related; type="text/html"', 0],
+    [200, 'application/json; profile="https://example.test/text/html"', 0],
+    [200, 'Text/HTML; charset=utf-8', 1],
+    [200, 'application/xhtml+xml ; charset=utf-8', 1],
+  ] as const)('sends pageviews for HTML documents only (%s, %s)', async (status, contentType, count) => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
+    const middleware = createHitKeepMiddleware({
+      endpoint: 'https://analytics.example', token: 'test', mode: 'server-only', fetch: fetchMock,
+    });
+    const { ctx, flush } = createExecCtx();
+    const request = new Request('https://site.example/', {
+      headers: { 'user-agent': 'Mozilla/5', 'cf-connecting-ip': '192.0.2.7' },
+    });
+    const origin = new Response(status === 200 ? 'ok' : null, {
+      status, headers: contentType ? { 'content-type': contentType } : {},
+    });
+    expect(await middleware(request, {}, ctx, () => origin)).toBe(origin);
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(count);
+  });
+
   it('tracks HTML pageviews in server-only mode, skips static/prefetch/DNT, and strips query on 4xx/5xx', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
     const middleware = createHitKeepMiddleware({
